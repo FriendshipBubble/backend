@@ -1,0 +1,91 @@
+name: Build, Push & Deploy
+
+# Same flow as mira_2_0: PRs into main deploy the `dev` tag to the dev stack,
+# merges to main deploy the `prod` tag to production.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-${{ github.event_name == 'pull_request' && 'dev' || 'prod' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  build-and-push:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            TAG=dev
+          else
+            TAG=prod
+          fi
+          echo "image=${IMAGE_NAME,,}:${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tag.outputs.image }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: build-and-push
+    runs-on: self-hosted
+    environment: ${{ github.event_name == 'pull_request' && 'dev' || 'production' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy
+        working-directory: ${{ vars.DEPLOY_PATH }}
+        env:
+          DEPLOY_IMAGE: ${{ needs.build-and-push.outputs.image }}
+          DEPLOY_ENV: ${{ github.event_name == 'pull_request' && 'dev' || 'prod' }}
+        run: |
+          set -euo pipefail
+          test -f .env || { echo 'Missing host .env in deploy directory' >&2; exit 1; }
+
+          # Bake the image into the worker service only; the RabbitMQ image line is left untouched.
+          temp_file=$(mktemp ./docker-compose.yml.XXXXXX)
+          trap 'rm -f -- "$temp_file"' EXIT
+          {
+            printf 'name: backend-%s\n' "$DEPLOY_ENV"
+            sed -e "s|^    image: \${WORKER_IMAGE[^}]*}$|    image: ${DEPLOY_IMAGE}|" \
+                "$GITHUB_WORKSPACE/docker-compose.prod.yml"
+          } > "$temp_file"
+          grep -qF "image: ${DEPLOY_IMAGE}" "$temp_file" || { echo 'Worker image substitution failed' >&2; exit 1; }
+          docker compose -f "$temp_file" config --quiet
+          mv -f -- "$temp_file" docker-compose.yml
+          echo "Generated Compose file: $PWD/docker-compose.yml (template commit: $(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD))"
+
+          docker compose pull
+          # Apply message-log schema changes before replacing the worker.
+          docker compose run --rm --no-deps worker alembic -c /app/alembic.ini upgrade head
+          docker compose up -d
+          docker image prune -f

@@ -1,0 +1,12 @@
+services:
+  worker:
+    image: ${WORKER_IMAGE:-ghcr.io/friendshipbubble/backend:prod}
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      - external
+
+networks:
+  external:
+    external: true
+    name: infra_external
