@@ -1,0 +1,15 @@
+services:
+  worker:
+    image: ${WORKER_IMAGE:-ghcr.io/friendshipbubble/backend:prod}
+    env_file: .env
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - external
+
+networks:
+  external:
+    external: true
+    name: infra_external

@@ -1,0 +1,6 @@
+aio-pika>=9.4,<10
+SQLAlchemy>=2.0,<3
+alembic>=1.16,<2
+PyMySQL[rsa]>=1.1,<2
+python-dotenv
+emoji>=2.12,<3

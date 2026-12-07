@@ -1,0 +1,15 @@
+# Local development: the worker joins the network created by mira_2_0/docker-compose.yml,
+# which runs MySQL and RabbitMQ. Start that first: (cd ../mira_2_0 && docker compose up -d mysql rabbitmq)
+services:
+  worker:
+    build: .
+    image: bubble-backend:local
+    env_file: .env
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+    restart: unless-stopped
+
+networks:
+  default:
+    name: bubble_local
+    external: true
